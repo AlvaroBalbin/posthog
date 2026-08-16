@@ -295,13 +295,22 @@ def get_project_scoped_visible_membership_ids(
     if not organization.is_feature_available(AvailableFeature.ACCESS_CONTROL):
         return None
 
-    team_ids = list(organization.teams.values_list("id", flat=True))
+    teams = list(organization.teams.all())
+    team_ids = [team.id for team in teams]
     role_based_access = organization.is_feature_available(AvailableFeature.ROLE_BASED_ACCESS)
 
+    # One query for every project rule in the org. Each (team, member) resolution below is served
+    # from this pool in memory, so the walk runs per pair without a query per pair. A project rule
+    # is an object rule on the team (resource_id = the team's id) — the shape enforcement reads.
+    project_rows = list(
+        AccessControl.objects.filter(
+            team_id__in=team_ids, resource="project", resource_id__in=[str(team_id) for team_id in team_ids]
+        )
+    )
     default_by_team: dict[int, AccessControlLevel] = {}
     member_overrides: dict[tuple[int, str], AccessControlLevel] = {}
     role_overrides: dict[tuple[int, str], AccessControlLevel] = {}
-    for ac in AccessControl.objects.filter(team_id__in=team_ids, resource="project"):
+    for ac in project_rows:
         if ac.organization_member_id is None and ac.role_id is None:
             default_by_team[ac.team_id] = ac.access_level
         elif ac.organization_member_id:
@@ -320,25 +329,33 @@ def get_project_scoped_visible_membership_ids(
                 candidate_role_ids[str(rm.organization_member_id)].append(str(rm.role_id))
     candidate_ids = {membership_id for (_, membership_id) in member_overrides} | set(candidate_role_ids)
 
-    project_levels = ordered_access_levels("project")
+    requester_id = str(requesting_membership.id)
+    memberships_by_id = {
+        str(m.id): m
+        for m in OrganizationMembership.objects.filter(
+            organization=organization, id__in=[*candidate_ids, requester_id]
+        ).select_related("user")
+    }
+    teams_by_id = {team.id: team for team in teams}
 
     def has_scoped_access(team_id: int, membership_id: str) -> bool:
-        # Project access for a member is the highest of the team default, their role rows and their
-        # own row — the same flat max the resolver applies, over the rules preloaded above
-        levels = [
-            default_by_team.get(team_id, default_access_level("project")),
-            *(
-                role_overrides[(team_id, rid)]
-                for rid in candidate_role_ids.get(membership_id, [])
-                if (team_id, rid) in role_overrides
-            ),
-        ]
-        member_level = member_overrides.get((team_id, membership_id))
-        if member_level is not None:
-            levels.append(member_level)
-        return max(levels, key=project_levels.index) != NO_ACCESS_LEVEL
+        # The project walk enforcement runs (explicit member/role rows win over the team default),
+        # for this member as the subject, answered from the pool above. The org-admin bypass is
+        # ignored: being an admin is not being granted anything on this project.
+        team = teams_by_id[team_id]
+        subject = SubjectAccessControl(
+            requesting_membership.user, team, member=memberships_by_id[membership_id], ignore_org_admin=True
+        )
+        # The member's roles were loaded above for candidate narrowing (only roles a project rule
+        # names can matter, and none count without the entitlement) — hand them over rather than
+        # let each subject query them again
+        subject.preload_access_controls(
+            project_rows,
+            requesting_membership=requesting_membership,
+            subject_role_ids=candidate_role_ids.get(membership_id, []),
+        )
+        return subject.get_user_access_level(team) not in (None, NO_ACCESS_LEVEL)
 
-    requester_id = str(requesting_membership.id)
     accessible_team_ids = [team_id for team_id in team_ids if has_scoped_access(team_id, requester_id)]
 
     open_team_accessible = any(
@@ -1793,6 +1810,52 @@ class SubjectAccessControl(UserAccessControl):
         if self._masked_resource is None or filters.get("resource") != self._masked_resource:
             return rows
         return [ac for ac in rows if not self._is_subject_row(ac)]
+
+    def _applies_to_subject(self, access_control: _AccessControl) -> bool:
+        """In-memory twin of this class's `_filter_options`: whether a row is one the subject's
+        resolution may see (a default rule, the subject's own rule, or one of their roles')."""
+        if access_control.organization_member_id is None and access_control.role_id is None:
+            return True
+        if self._subject_member is not None and access_control.organization_member_id == self._subject_member.id:
+            return access_control.role_id is None
+        return access_control.organization_member_id is None and str(access_control.role_id) in {
+            str(role_id) for role_id in self._user_role_ids
+        }
+
+    @staticmethod
+    def team_access_controls(team: Team) -> list[_AccessControl]:
+        """Every rule on the team, un-narrowed — the pool subjects are seeded from. The same query
+        as `_cached_access_controls` minus its per-principal narrowing, which each subject applies
+        in memory instead (`preload_access_controls`), so "the team's rules" is decided once."""
+        if not EE_AVAILABLE:
+            return []
+        return list(
+            AccessControl.objects.annotate(_team_organization_id=F("team__organization_id")).filter(team_id=team.id)
+        )
+
+    def preload_access_controls(
+        self,
+        rows: Sequence[_AccessControl],
+        *,
+        requesting_membership: Optional[OrganizationMembership] = None,
+        subject_role_ids: Optional[Sequence[str]] = None,
+    ) -> None:
+        """Answer this subject's lookups for its team from `rows` already loaded by the caller (one
+        query for many subjects) instead of the database — the caller's guard against a query per
+        subject. Rows are narrowed to the subject in memory first, exactly as `_filter_options`
+        would in the query the preload stands in for.
+
+        The two per-instance lookups that don't vary by subject can be seeded too, as
+        `for_team_ids` seeds its siblings: the requesting user's membership, and (for a member
+        subject) the member's role ids when the caller already prefetched them.
+        """
+        assert self._team is not None
+        if requesting_membership is not None:
+            self.__dict__["_organization_membership"] = requesting_membership
+        if subject_role_ids is not None:
+            self.__dict__["_user_role_ids"] = list(subject_role_ids) if self.rbac_supported else []
+        # Team-scoped lookups are served from _cached_access_controls, so that is what to seed
+        self.__dict__["_cached_access_controls"] = [ac for ac in rows if self._applies_to_subject(ac)]
 
     def _is_subject_row(self, access_control: _AccessControl) -> bool:
         """Whether this row is the subject's own — the kind of rule "No override" would remove."""
