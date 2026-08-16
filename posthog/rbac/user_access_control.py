@@ -1,7 +1,7 @@
 import json
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from enum import Enum
 from functools import cache, cached_property
 from typing import TYPE_CHECKING, Any, Literal, Optional, cast, get_args
@@ -51,7 +51,6 @@ AccessControlLevelNone = Literal["none"]
 AccessControlLevelMember = Literal[AccessControlLevelNone, "member", "admin"]
 AccessControlLevelResource = Literal[AccessControlLevelNone, "viewer", "editor", "manager"]
 AccessControlLevel = Literal[AccessControlLevelMember, AccessControlLevelResource]
-InheritedAccessLevelReason = Literal["role_override", "project_default", "organization_admin"]
 
 NO_ACCESS_LEVEL = "none"
 ACCESS_CONTROL_LEVELS_MEMBER: tuple[AccessControlLevelMember, ...] = get_args(AccessControlLevelMember)
@@ -239,13 +238,6 @@ def access_level_satisfied_for_resource(
     return ordered_access_levels(resource).index(current_level) >= ordered_access_levels(resource).index(required_level)
 
 
-@dataclass(frozen=True)
-class EffectiveAccessResult:
-    effective_access_level: AccessControlLevel | None
-    inherited_access_level: AccessControlLevel | None
-    inherited_access_level_reason: InheritedAccessLevelReason | None
-
-
 @frozen
 class ResolvedAccess:
     """An access level plus which rule supplied it, so callers can attribute a resolution
@@ -291,84 +283,6 @@ class ResolvedAccess:
     source_resource_id: Optional[str] = None
 
 
-def get_effective_access_level_for_role(
-    resource: APIScopeObject,
-    default_level: AccessControlLevel | None,
-    role_level: AccessControlLevel | None,
-) -> EffectiveAccessResult:
-    """Compute effective access for a role from role override and default."""
-    effective: AccessControlLevel | None = None
-    inherited: AccessControlLevel | None = None
-    inherited_reason: InheritedAccessLevelReason | None = None
-
-    if default_level is None:
-        effective = role_level
-    elif role_level is None:
-        effective = default_level
-        inherited = default_level
-        inherited_reason = "project_default"
-    elif role_level and default_level:
-        inherited = default_level
-        inherited_reason = "project_default"
-
-        levels = ordered_access_levels(resource)
-        effective = role_level if levels.index(role_level) > levels.index(default_level) else default_level
-
-    return EffectiveAccessResult(
-        effective_access_level=effective,
-        inherited_access_level=inherited,
-        inherited_access_level_reason=inherited_reason,
-    )
-
-
-def get_effective_access_level_for_member(
-    resource: APIScopeObject,
-    default_level: AccessControlLevel | None,
-    role_levels: list[AccessControlLevel],
-    member_level: AccessControlLevel | None,
-    is_org_admin: bool,
-) -> EffectiveAccessResult:
-    """Compute effective access for a member from member override, default, and role levels."""
-    effective: AccessControlLevel | None = None
-    inherited: AccessControlLevel | None = None
-    inherited_reason: InheritedAccessLevelReason | None = None
-
-    if is_org_admin:
-        highest = highest_access_level(resource)
-        effective = highest
-        inherited = highest
-        inherited_reason = "organization_admin"
-    elif default_level and not role_levels and not member_level:
-        effective = default_level
-        inherited = default_level
-        inherited_reason = "project_default"
-    elif default_level is None and not role_levels and member_level:
-        effective = member_level
-    else:
-        levels = ordered_access_levels(resource)
-
-        inherited = default_level
-        inherited_reason = "project_default" if default_level else None
-
-        # checking if any role level is higher than the default level
-        for rl in role_levels:
-            if inherited is None or levels.index(rl) > levels.index(inherited):
-                inherited = rl
-                inherited_reason = "role_override"
-
-        # checking if the member level is higher than the default and role levels
-        if member_level and levels.index(member_level) > levels.index(cast(AccessControlLevel, inherited)):
-            effective = member_level
-        else:
-            effective = inherited
-
-    return EffectiveAccessResult(
-        effective_access_level=effective,
-        inherited_access_level=inherited,
-        inherited_access_level_reason=inherited_reason,
-    )
-
-
 def get_project_scoped_visible_membership_ids(
     organization: Organization, requesting_membership: OrganizationMembership
 ) -> Optional[set[str]]:
@@ -406,19 +320,23 @@ def get_project_scoped_visible_membership_ids(
                 candidate_role_ids[str(rm.organization_member_id)].append(str(rm.role_id))
     candidate_ids = {membership_id for (_, membership_id) in member_overrides} | set(candidate_role_ids)
 
+    project_levels = ordered_access_levels("project")
+
     def has_scoped_access(team_id: int, membership_id: str) -> bool:
-        result = get_effective_access_level_for_member(
-            resource="project",
-            default_level=default_by_team.get(team_id, default_access_level("project")),
-            role_levels=[
+        # Project access for a member is the highest of the team default, their role rows and their
+        # own row — the same flat max the resolver applies, over the rules preloaded above
+        levels = [
+            default_by_team.get(team_id, default_access_level("project")),
+            *(
                 role_overrides[(team_id, rid)]
                 for rid in candidate_role_ids.get(membership_id, [])
                 if (team_id, rid) in role_overrides
-            ],
-            member_level=member_overrides.get((team_id, membership_id)),
-            is_org_admin=False,
-        )
-        return result.effective_access_level not in (None, NO_ACCESS_LEVEL)
+            ),
+        ]
+        member_level = member_overrides.get((team_id, membership_id))
+        if member_level is not None:
+            levels.append(member_level)
+        return max(levels, key=project_levels.index) != NO_ACCESS_LEVEL
 
     requester_id = str(requesting_membership.id)
     accessible_team_ids = [team_id for team_id in team_ids if has_scoped_access(team_id, requester_id)]
@@ -1796,10 +1714,27 @@ class SubjectAccessControl(UserAccessControl):
         *,
         member: Optional[OrganizationMembership] = None,
         role_id: Optional[str] = None,
+        ignore_org_admin: bool = False,
     ):
         super().__init__(user, team, organization_id)
         self._subject_member = member
         self._subject_role_id = role_id
+        # For "does this member have project-scoped access" questions, where being an org admin
+        # must not count as having been granted anything
+        self._ignore_org_admin = ignore_org_admin
+        # Set only for the duration of an inherited resolution: the resource whose subject rows
+        # are left out of every fetch (see _get_access_controls)
+        self._masked_resource: Optional[APIScopeObject] = None
+
+    def subject_rows(self, resource: APIScopeObject, resource_id: Optional[str]) -> list[_AccessControl]:
+        """The subject's own stored rules for a resource (resource-wide when resource_id is None)
+        — the rows a settings UI edits, as opposed to what resolves for the subject."""
+        filters = (
+            self._access_controls_filters_for_object(resource, resource_id)
+            if resource_id is not None
+            else self._access_controls_filters_for_resource(resource)
+        )
+        return [ac for ac in self._get_access_controls(filters) if self._is_subject_row(ac)]
 
     def inherited_access_for_object(self, obj: Model) -> Optional[ResolvedAccess]:
         """The access the subject would have if their override on this object were removed — the
@@ -1810,13 +1745,18 @@ class SubjectAccessControl(UserAccessControl):
         subject's own rows on this object left out — so the answer cannot disagree with how
         access would actually be enforced.
 
-        None when nothing sits above the object (the resources without resource-level
-        controls, e.g. a project) — that None is load-bearing for the UI, which must not
-        offer "No override" there.
+        None when the subject is the object's own default and nothing sits above the object
+        (the resources without resource-level controls, e.g. a project) — that None is
+        load-bearing for the UI, which must not offer "No override" on a project's default. A
+        member or role always has something to fall back to (the object's default, then the
+        system default), so their answer is never None on that account.
         """
         resource = model_to_resource(obj)
-        if not resource or resource in RESOURCES_WITHOUT_RESOURCE_LEVEL_CONTROLS:
+        if not resource:
             return None
+        if self._subject_member is None and self._subject_role_id is None:
+            if resource in RESOURCES_WITHOUT_RESOURCE_LEVEL_CONTROLS:
+                return None
 
         member = self._subject_member
         is_creator = member is not None and getattr(obj, "created_by", None) == member.user
@@ -1833,6 +1773,27 @@ class SubjectAccessControl(UserAccessControl):
             resource, rows, fallback_parent_id=self._fallback_parent_id(obj, resource)
         )
 
+    def inherited_access_for_resource(self, resource: APIScopeObject) -> Optional[ResolvedAccess]:
+        """The access the subject would have to `resource` if their resource-wide override were
+        removed — the resource-side twin of `inherited_access_for_object`.
+
+        The same resource resolution (`access_level_for_resource`), with the subject's own rows
+        for the resource left out of the fetch. `access_level_for_resource` fetches its own rows,
+        so the mask applies at the fetch layer for the duration of this call only.
+        """
+        target = RESOURCE_INHERITANCE_MAP.get(resource, resource)
+        self._masked_resource = target
+        try:
+            return self.access_level_for_resource(resource)
+        finally:
+            self._masked_resource = None
+
+    def _get_access_controls(self, filters: dict) -> list[_AccessControl]:
+        rows = super()._get_access_controls(filters)
+        if self._masked_resource is None or filters.get("resource") != self._masked_resource:
+            return rows
+        return [ac for ac in rows if not self._is_subject_row(ac)]
+
     def _is_subject_row(self, access_control: _AccessControl) -> bool:
         """Whether this row is the subject's own — the kind of rule "No override" would remove."""
         if self._subject_member is not None:
@@ -1843,9 +1804,10 @@ class SubjectAccessControl(UserAccessControl):
 
     @cached_property
     def _user_role_ids(self):
+        # Role rules are inert without the entitlement, for a member's roles and for a role subject alike
+        if not self.rbac_supported:
+            return []
         if self._subject_member is not None:
-            if not self.rbac_supported:
-                return []
             return list(
                 cast(Any, self._subject_member.user)
                 .role_memberships.filter(role__organization_id=self._organization_id)
@@ -1863,6 +1825,8 @@ class SubjectAccessControl(UserAccessControl):
 
     @property
     def is_organization_admin(self) -> bool:
+        if self._ignore_org_admin:
+            return False
         return bool(self._subject_member and self._subject_member.level >= OrganizationMembership.Level.ADMIN)
 
 
