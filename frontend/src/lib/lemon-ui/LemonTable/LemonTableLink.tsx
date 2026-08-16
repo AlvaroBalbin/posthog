@@ -21,7 +21,7 @@ export function LemonTableLink({
     ...props
 }: Pick<LinkProps, 'to' | 'onClick' | 'target' | 'className' | 'targetBlankIcon'> &
     LemonTableLinkContentProps): JSX.Element {
-    if (!props.to) {
+    if (!props.to && !props.onClick) {
         return <LemonTableLinkContent title={title} description={description} truncateTitle={truncateTitle} />
     }
 
