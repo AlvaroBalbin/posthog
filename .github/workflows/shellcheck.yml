@@ -29,6 +29,11 @@ jobs:
                   shellcheck .github/scripts/desktop/*.sh
                   .github/scripts/desktop/check-pr-backend-coupling.test.sh
 
+            - name: Check Vercel preview trigger script
+              run: |
+                  shellcheck .github/scripts/trigger-vercel-preview.sh .github/scripts/trigger-vercel-preview.test.sh
+                  .github/scripts/trigger-vercel-preview.test.sh
+
             # Runs here, not in a path-gated ci-* job, so AGENTS/CLAUDE changes
             # anywhere in the repo are validated on every PR.
             - name: Check AGENTS.md / CLAUDE.md symlinks

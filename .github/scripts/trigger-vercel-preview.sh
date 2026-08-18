@@ -29,7 +29,10 @@ PAYLOAD='{
   }
 }'
 
-RESPONSE=$(curl -s -w "\n%{http_code}" -X POST "https://api.vercel.com/v13/deployments?teamId=${VERCEL_TEAM_ID}" \
+# forceNew bypasses Vercel's deployment deduplication: every PR resolves the
+# same gitSource (master), so without it Vercel treats the requests as one
+# deployment and cancels the older ones as new PRs supersede it.
+RESPONSE=$(curl -s -w "\n%{http_code}" -X POST "https://api.vercel.com/v13/deployments?teamId=${VERCEL_TEAM_ID}&forceNew=1" \
   -H "Authorization: Bearer $VERCEL_TOKEN" \
   -H "Content-Type: application/json" \
   -d "$PAYLOAD")
