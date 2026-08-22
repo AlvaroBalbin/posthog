@@ -1024,6 +1024,27 @@ describe("AgentService", () => {
       );
     });
 
+    it("checkIdleDeadlines kills expired sessions on resume even when promptPending is true", () => {
+      const start = Date.now();
+      injectSession(service, "run-1", { promptPending: true });
+      service.recordActivity("run-1");
+
+      const resumeHandler = (
+        deps.powerManager.onResume.mock.calls[0] as unknown as [() => void]
+      )[0];
+      expect(resumeHandler).toBeDefined();
+
+      // Jump the clock forward without firing the scheduled timeout, the way
+      // a real OS suspend leaves no timers running until the host wakes up.
+      vi.setSystemTime(start + 20 * 60 * 1000);
+      resumeHandler();
+
+      expect(service.emit).toHaveBeenCalledWith(
+        "session-idle-killed",
+        expect.objectContaining({ taskRunId: "run-1" }),
+      );
+    });
+
     it("checkIdleDeadlines does not kill non-expired sessions", () => {
       injectSession(service, "run-1");
       service.recordActivity("run-1");

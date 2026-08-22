@@ -603,13 +603,14 @@ export class AgentService extends TypedEventEmitter<AgentServiceEvents> {
     this.idleTimeouts.set(taskRunId, { handle, deadline });
   }
 
-  private killIdleSession(taskRunId: string): void {
+  private killIdleSession(taskRunId: string, force = false): void {
     const session = this.sessions.get(taskRunId);
     if (!session) return;
     if (
-      session.promptPending ||
-      session.inFlightMcpToolCalls.size > 0 ||
-      session.pendingSideQuestions > 0
+      !force &&
+      (session.promptPending ||
+        session.inFlightMcpToolCalls.size > 0 ||
+        session.pendingSideQuestions > 0)
     ) {
       this.recordActivity(taskRunId);
       return;
@@ -617,6 +618,7 @@ export class AgentService extends TypedEventEmitter<AgentServiceEvents> {
     this.log.info("Killing idle session", {
       taskRunId,
       taskId: session.taskId,
+      force,
     });
     this.emit(AgentServiceEvent.SessionIdleKilled, {
       taskRunId,
@@ -634,7 +636,10 @@ export class AgentService extends TypedEventEmitter<AgentServiceEvents> {
     );
     for (const [taskRunId, { handle }] of expired) {
       clearTimeout(handle);
-      this.killIdleSession(taskRunId);
+      // The deadline was already stale by the time we resumed, so any
+      // in-flight prompt or tool call was almost certainly orphaned by the
+      // sleep rather than still genuinely running.
+      this.killIdleSession(taskRunId, true);
     }
   }
 
