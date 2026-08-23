@@ -424,6 +424,7 @@ export class AgentService extends TypedEventEmitter<AgentServiceEvents> {
     string,
     { handle: ReturnType<typeof setTimeout>; deadline: number }
   >();
+  private lastResumeAt: number | null = null;
   private processTracking: ProcessTrackingService;
   private sleepService: AgentSleepCoordinator;
   private fsService: AgentRepoFiles;
@@ -482,7 +483,10 @@ export class AgentService extends TypedEventEmitter<AgentServiceEvents> {
       }
     });
 
-    powerManager.onResume(() => this.checkIdleDeadlines());
+    powerManager.onResume(() => {
+      this.lastResumeAt = Date.now();
+      this.checkIdleDeadlines();
+    });
   }
 
   private getClaudeCliPath(): string {
@@ -606,10 +610,19 @@ export class AgentService extends TypedEventEmitter<AgentServiceEvents> {
   private killIdleSession(taskRunId: string): void {
     const session = this.sessions.get(taskRunId);
     if (!session) return;
+    // A resume that lands after this session's last real activity means the
+    // deadline was, at least in part, sitting through a system sleep rather
+    // than genuine progress: the process is frozen for the duration, so a
+    // still-pending prompt's connection is unlikely to recover on its own.
+    // Without this, a session left promptPending across a sleep would keep
+    // rescheduling itself forever and never surface as stalled.
+    const resumedSinceActivity =
+      this.lastResumeAt !== null && this.lastResumeAt >= session.lastActivityAt;
     if (
-      session.promptPending ||
-      session.inFlightMcpToolCalls.size > 0 ||
-      session.pendingSideQuestions > 0
+      !resumedSinceActivity &&
+      (session.promptPending ||
+        session.inFlightMcpToolCalls.size > 0 ||
+        session.pendingSideQuestions > 0)
     ) {
       this.recordActivity(taskRunId);
       return;
@@ -617,6 +630,7 @@ export class AgentService extends TypedEventEmitter<AgentServiceEvents> {
     this.log.info("Killing idle session", {
       taskRunId,
       taskId: session.taskId,
+      resumedSinceActivity,
     });
     this.emit(AgentServiceEvent.SessionIdleKilled, {
       taskRunId,

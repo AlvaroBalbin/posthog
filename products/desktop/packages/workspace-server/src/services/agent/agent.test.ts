@@ -999,6 +999,27 @@ describe("AgentService", () => {
       );
     });
 
+    it("checkIdleDeadlines kills an expired session on resume even when promptPending is true", () => {
+      injectSession(service, "run-1", { promptPending: true });
+      service.recordActivity("run-1");
+
+      const resumeHandler = (
+        deps.powerManager.onResume.mock.calls[0] as unknown as [() => void]
+      )[0];
+      expect(resumeHandler).toBeDefined();
+
+      // Simulate the laptop sleeping mid-prompt: wall-clock time jumps ahead
+      // of the deadline without the queued setTimeout firing, since the
+      // process itself is frozen for the duration of the sleep.
+      vi.setSystemTime(Date.now() + 20 * 60 * 1000);
+      resumeHandler();
+
+      expect(service.emit).toHaveBeenCalledWith(
+        "session-idle-killed",
+        expect.objectContaining({ taskRunId: "run-1" }),
+      );
+    });
+
     it("reschedules when pendingSideQuestions is non-zero at timeout", () => {
       injectSession(service, "run-1", { pendingSideQuestions: 1 });
       service.recordActivity("run-1");
