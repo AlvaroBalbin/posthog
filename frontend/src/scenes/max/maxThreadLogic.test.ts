@@ -3406,6 +3406,89 @@ describe('maxThreadLogic', () => {
         })
     })
 
+    describe('activeMultiQuestionFormId selector', () => {
+        it('returns the id of the message the pending form came from', async () => {
+            await expectLogic(logic, () => {
+                logic.actions.setThread([
+                    {
+                        type: AssistantMessageType.Human,
+                        content: 'Hello',
+                        status: 'completed',
+                        id: 'human-1',
+                    },
+                    {
+                        type: AssistantMessageType.Assistant,
+                        content: 'Please answer these questions:',
+                        status: 'completed',
+                        id: 'assistant-1',
+                        tool_calls: [
+                            {
+                                id: 'create-form-tc-1',
+                                name: 'create_form',
+                                args: { questions: [{ id: 'q1', question: 'What is your name?' }] },
+                                type: 'tool_call',
+                            },
+                        ],
+                    },
+                ])
+            }).toMatchValues({
+                activeMultiQuestionFormId: 'assistant-1',
+            })
+        })
+
+        it('returns a different id for a later, unrelated form so the input area remounts', async () => {
+            await expectLogic(logic, () => {
+                logic.actions.setThread([
+                    {
+                        type: AssistantMessageType.Assistant,
+                        content: 'Please answer these questions:',
+                        status: 'completed',
+                        id: 'assistant-1',
+                        tool_calls: [
+                            {
+                                id: 'create-form-tc-1',
+                                name: 'create_form',
+                                args: { questions: [{ id: 'q1', question: 'What is your name?' }] },
+                                type: 'tool_call',
+                            },
+                        ],
+                    },
+                ])
+            }).toMatchValues({
+                activeMultiQuestionFormId: 'assistant-1',
+            })
+
+            await expectLogic(logic, () => {
+                logic.actions.setThread([
+                    {
+                        type: AssistantMessageType.Assistant,
+                        content: 'One more thing:',
+                        status: 'completed',
+                        id: 'assistant-2',
+                        tool_calls: [
+                            {
+                                id: 'create-form-tc-2',
+                                name: 'create_form',
+                                args: { questions: [{ id: 'q1', question: 'What is your favorite color?' }] },
+                                type: 'tool_call',
+                            },
+                        ],
+                    },
+                ])
+            }).toMatchValues({
+                activeMultiQuestionFormId: 'assistant-2',
+            })
+        })
+
+        it('returns null when no form is pending', async () => {
+            await expectLogic(logic, () => {
+                logic.actions.setThread([])
+            }).toMatchValues({
+                activeMultiQuestionFormId: null,
+            })
+        })
+    })
+
     describe('submissionDisabledReason selector', () => {
         it('returns "Please answer, skip, or dismiss the form above" when multiQuestionFormPending is true', async () => {
             await expectLogic(logic, () => {

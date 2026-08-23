@@ -189,6 +189,7 @@ export interface maxThreadLogicValues {
         toolName: string
     } | null
     activeMultiQuestionForm: MultiQuestionForm | null
+    activeMultiQuestionFormId: string | null
     agentMode: AgentMode | null
     agentModeLockedByUser: boolean
     canCreateTicket: boolean
@@ -647,6 +648,7 @@ export interface maxThreadLogicMeta {
         formPending: (threadRaw: ThreadMessage[]) => boolean
         multiQuestionFormPending: (threadRaw: ThreadMessage[]) => boolean
         activeMultiQuestionForm: (threadRaw: ThreadMessage[]) => MultiQuestionForm | null
+        activeMultiQuestionFormId: (threadRaw: ThreadMessage[]) => string | null
         activeDangerousOperationApproval: (
             pendingApprovalProposalId: string | null,
             pendingApprovalsData: Record<string, PendingApproval>,
@@ -2713,6 +2715,22 @@ export const maxThreadLogic = kea<maxThreadLogicType>([
                     return null
                 }
                 return formArgs as unknown as MultiQuestionForm
+            },
+        ],
+
+        // Identifies the message the active multi-question form came from, so the input area can key
+        // its form component on it and remount when a new, unrelated form is asked.
+        activeMultiQuestionFormId: [
+            (s) => [s.threadRaw],
+            (threadRaw: ThreadMessage[]): string | null => {
+                if (!threadEndsWithMultiQuestionForm(threadRaw)) {
+                    return null
+                }
+                const lastMessage = threadRaw[threadRaw.length - 1]
+                if (!isAssistantMessage(lastMessage)) {
+                    return null
+                }
+                return lastMessage.id ?? null
             },
         ],
 

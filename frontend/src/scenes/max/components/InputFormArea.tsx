@@ -435,6 +435,7 @@ export function InputFormArea(): JSX.Element | null {
     // Use raw state values instead of selector to ensure re-renders on state changes
     const {
         activeMultiQuestionForm,
+        activeMultiQuestionFormId,
         pendingApprovalProposalId,
         pendingApprovalsData,
         resolvedApprovalStatuses,
@@ -500,7 +501,7 @@ export function InputFormArea(): JSX.Element | null {
     }
 
     if (activeMultiQuestionForm) {
-        return <MultiQuestionFormInput form={activeMultiQuestionForm} />
+        return <MultiQuestionFormInput key={activeMultiQuestionFormId} form={activeMultiQuestionForm} />
     }
 
     return null

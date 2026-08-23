@@ -1,15 +1,16 @@
 import '@testing-library/jest-dom'
 
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { useActions } from 'kea'
+import { useActions, useValues } from 'kea'
 
 import type { MultiQuestionForm } from '~/queries/schema/schema-assistant-messages'
 
-import { MultiQuestionFormInput } from './InputFormArea'
+import { InputFormArea, MultiQuestionFormInput } from './InputFormArea'
 
 jest.mock('kea', () => ({
     ...jest.requireActual('kea'),
     useActions: jest.fn(),
+    useValues: jest.fn(),
 }))
 
 jest.mock('use-resize-observer', () => () => ({
@@ -133,6 +134,67 @@ describe('MultiQuestionFormInput', () => {
         expect(continueAfterForm).toHaveBeenCalledWith({
             goal: 'Growth',
             features: ['Funnels', 'Custom insight'],
+        })
+    })
+
+    describe('InputFormArea', () => {
+        const baseValues = {
+            pendingApprovalProposalId: null,
+            pendingApprovalsData: {},
+            resolvedApprovalStatuses: {},
+            sandboxConversationKey: 'conv-1',
+            pendingSandboxPermissionRequest: null,
+        }
+
+        it('does not carry a custom answer over into an unrelated form reusing the same question id', () => {
+            const formA: MultiQuestionForm = {
+                questions: [
+                    {
+                        id: 'q1',
+                        title: 'Goal',
+                        question: 'Which goal matters most?',
+                        type: 'select',
+                        options: [{ value: 'Activation' }, { value: 'Revenue' }],
+                    },
+                ],
+            }
+
+            ;(useValues as jest.Mock).mockReturnValue({
+                ...baseValues,
+                activeMultiQuestionForm: formA,
+                activeMultiQuestionFormId: 'assistant-1',
+            })
+
+            const { rerender } = render(<InputFormArea />)
+
+            fireEvent.click(screen.getByText("Explain what you'd like instead."))
+            fireEvent.change(screen.getByPlaceholderText('Type your answer...'), {
+                target: { value: 'A very specific custom goal' },
+            })
+
+            const formB: MultiQuestionForm = {
+                questions: [
+                    {
+                        id: 'q1',
+                        title: 'Color',
+                        question: 'What is your favorite color?',
+                        type: 'select',
+                        options: [{ value: 'Blue' }, { value: 'Green' }],
+                    },
+                ],
+            }
+
+            ;(useValues as jest.Mock).mockReturnValue({
+                ...baseValues,
+                activeMultiQuestionForm: formB,
+                activeMultiQuestionFormId: 'assistant-2',
+            })
+
+            rerender(<InputFormArea />)
+
+            expect(screen.getByText('What is your favorite color?')).toBeInTheDocument()
+            expect(screen.queryByDisplayValue('A very specific custom goal')).not.toBeInTheDocument()
+            expect(screen.getByRole('radio', { name: "Explain what you'd like instead." })).not.toBeChecked()
         })
     })
 })
