@@ -167,14 +167,19 @@ export function useActionSelectorState({
   );
 
   useEffect(() => {
-    if (activeStep === prevActiveStepRef.current) return;
-    prevActiveStepRef.current = activeStep;
-    restoreStepAnswer(activeStep, {
-      autoFocus: !isInteractiveElementInDifferentCell(containerRef),
-    });
-  }, [activeStep, restoreStepAnswer]);
+    // Skip the custom-input reconciliation below when this render is a step
+    // transition: `selectedOption` can spuriously match the previous step's
+    // custom/other option (same id, same index), which would re-check it
+    // using the outgoing step's leftover input text. `restoreStepAnswer`
+    // already resets selection state for the new step.
+    if (activeStep !== prevActiveStepRef.current) {
+      prevActiveStepRef.current = activeStep;
+      restoreStepAnswer(activeStep, {
+        autoFocus: !isInteractiveElementInDifferentCell(containerRef),
+      });
+      return;
+    }
 
-  useEffect(() => {
     const isCustom = !!selectedOption && needsCustomInput(selectedOption);
     setIsEditing(isCustom);
     if (isCustom && showSubmitButton && customInputRef.current.trim()) {
@@ -185,7 +190,7 @@ export function useActionSelectorState({
         return next;
       });
     }
-  }, [selectedOption, showSubmitButton, multiSelect]);
+  }, [activeStep, restoreStepAnswer, selectedOption, showSubmitButton, multiSelect]);
 
   const moveUp = useCallback(() => {
     setHoveredIndex(null);

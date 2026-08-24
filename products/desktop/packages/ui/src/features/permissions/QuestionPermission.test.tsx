@@ -1,5 +1,5 @@
 import { Theme } from "@radix-ui/themes";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { QuestionPermission } from "./QuestionPermission";
@@ -76,6 +76,29 @@ describe("QuestionPermission", () => {
       "Which color?": "Blue",
     });
     expect(useQuestionDraftStore.getState().drafts.size).toBe(0);
+  });
+
+  it("does not carry the custom answer over to the next question", async () => {
+    renderQuestion();
+
+    const firstRadios = screen.getAllByRole("radio");
+    fireEvent.click(firstRadios[firstRadios.length - 1] as HTMLElement);
+
+    const firstCustomInput = screen.getByPlaceholderText("Type your answer...");
+    fireEvent.change(firstCustomInput, { target: { value: "Something else" } });
+    fireEvent.keyDown(firstCustomInput, { key: "Enter" });
+
+    expect(screen.getByText("Which color?")).toBeDefined();
+
+    const secondCustomInput = screen.getByPlaceholderText(
+      "Type your answer...",
+    ) as HTMLTextAreaElement;
+    expect(secondCustomInput.value).toBe("");
+    expect(
+      screen
+        .getAllByRole("radio")
+        .some((radio) => (radio as HTMLInputElement).checked),
+    ).toBe(false);
   });
 
   it("clears the draft when the card is cancelled", async () => {
