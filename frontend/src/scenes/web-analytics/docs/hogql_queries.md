@@ -458,6 +458,6 @@ print(hogql)
 
 ## More Resources
 
-- [Web Analytics Contributing Guide](./contributing.md) - Frontend architecture and development workflow
+- [Web Analytics Contributing Guide](../contributing.md) - Frontend architecture and development workflow
 - [HogQL History](https://posthog.slack.com/archives/C0351B1DMUY/p1754326078444019) - Marius and Eric explain the origins of HogQL
 - [HogQL Python Handbook](https://posthog.com/handbook/engineering/databases/hogql-python) - Internal documentation

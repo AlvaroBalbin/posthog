@@ -6,7 +6,7 @@ noindex: true
 
 This guide explains how to create isolated PostHog development environments using Flox and Git worktrees for seamless branch switching.
 
-> This guide builds on the [developing locally](./developing-locally) setup.
+> This guide builds on the [developing locally](./developing-locally.md) setup.
 > You should have Flox installed and be able to run `hogli start`
 > (PostHog's developer CLI, available inside the Flox environment) before proceeding.
 
