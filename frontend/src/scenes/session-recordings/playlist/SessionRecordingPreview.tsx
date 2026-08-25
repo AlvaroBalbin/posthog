@@ -118,16 +118,19 @@ export function gatherIconProperties(
     recordingProperties: Record<string, any> | undefined,
     recording?: SessionRecordingType
 ): GatheredProperty[] {
-    const iconProperties =
-        recordingProperties && Object.keys(recordingProperties).length > 0
-            ? recordingProperties
-            : recording?.person?.properties || {}
+    const hasRecordingProperties = !!recordingProperties && Object.keys(recordingProperties).length > 0
+    const iconProperties = hasRecordingProperties ? recordingProperties : recording?.person?.properties || {}
 
     const deviceType = iconProperties['$device_type'] || iconProperties['$initial_device_type']
     const iconPropertyKeys = deviceType === 'Mobile' ? mobileIconPropertyKeys : browserIconPropertyKeys
 
     return iconPropertyKeys
         .flatMap((property) => {
+            // the person's current location can differ from where this session happened, so only
+            // show a flag once this session's own properties have loaded
+            if (property === '$geoip_country_code' && !hasRecordingProperties && recording) {
+                return { property, value: undefined, label: undefined }
+            }
             const value = property === '$device_type' ? deviceType : iconProperties[property]
             const label = property === '$geoip_country_code' ? countryTitleFrom(iconProperties) : value
 
